@@ -1,0 +1,25 @@
+[tool.ruff]
+line-length = 250
+target-version = "py314" 
+extend-include = ["*.ipynb"]
+exclude = [
+    "cli_tools/instagram_autoliker.ipynb",
+    "elibrary/elibrary.ipynb",
+    "articles/priorities-calculation/ресурсы/Генерация данных.ipynb",
+    "leetcode/leetcode.ipynb",
+]
+
+[tool.ruff.lint]
+# E = pycodestyle errors, F = pyflakes (unused imports, etc.), I = isort (import sorting)
+select = ["E", "F", "I", "UP"] 
+ignore = [
+    "E402",  # Module level import not at top of file
+    "E501",  # Line too long
+    "E741",  # Ambiguous variable name
+    "E743",  # Ambiguous function name
+    "F811",  # Redefinition of unused
+    "F821",  # Undefined name (common in notebooks)
+]
+
+[tool.ruff.format]
+quote-style = "double"

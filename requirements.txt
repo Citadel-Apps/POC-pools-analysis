@@ -8,5 +8,6 @@ notebook==7.5.6
 pandas==3.0.3
 matplotlib==3.10.9
 scipy==1.17.1
+seaborn==0.13.2
 
 ruff==0.15.14

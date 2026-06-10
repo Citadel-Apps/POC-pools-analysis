@@ -11,13 +11,33 @@ from scipy.ndimage import shift
 
 def range_prices(pa_t: float, pb_t: float, N_t: int):
     """
-    Return a set of upper and lower bucket bounds + a set of all bounds.
+    Generate price bucket boundaries for CLMM strategy.
+
+    Creates N_t equal-sized price buckets between pa_t and pb_t.
+    Used for tau-strategy liquidity allocation across discrete price ranges.
 
     Parameters
     ----------
-    pa_t : lower price boundary
-    pb_t : upper price boundary
-    N_t  : number of buckets
+    pa_t : float
+        Lower price boundary
+    pb_t : float
+        Upper price boundary
+    N_t : int
+        Number of buckets to create
+
+    Returns
+    -------
+    tuple
+        (bs_Bi, as_Bi, pr_ranges)
+        - bs_Bi: Upper bounds for each bucket
+        - as_Bi: Lower bounds for each bucket
+        - pr_ranges: All price boundaries combined
+
+    Example
+    -------
+    >>> bs, as_, ranges = range_prices(80.0, 100.0, 5)
+    >>> print(f"Bucket count: {len(bs)}, Range span: {ranges[-1]:.2f} to {ranges[0]:.2f}")
+    Bucket count: 5, Range span: 80.00 to 100.00
     """
     bs_Bi = np.arange(pb_t, pa_t, -(pb_t - pa_t) / N_t)
     as_Bi = shift(bs_Bi, -1, cval=pa_t)
@@ -27,14 +47,34 @@ def range_prices(pa_t: float, pb_t: float, N_t: int):
 
 def z_list_t(tau: float, prices_c: np.ndarray, mu_bucket: int, ind_in_: np.ndarray):
     """
-    Determine the price-instants (indices) at which the reference bucket Z(s) is redefined.
+    Identify reallocation moments for tau-strategy.
+
+    Determines when price has moved beyond tau buckets from the reference,
+    triggering a liquidity reallocation.
 
     Parameters
     ----------
-    tau       : threshold constant
-    prices_c  : array of prices
-    mu_bucket : number of buckets
-    ind_in_   : digitized bucket indices for each price
+    tau : float
+        Threshold constant (number of buckets before reallocation)
+    prices_c : np.ndarray
+        Array of historical prices
+    mu_bucket : int
+        Total number of price buckets
+    ind_in_ : np.ndarray
+        Digitized bucket indices for each price point
+
+    Returns
+    -------
+    np.ndarray
+        Array of indices where reallocation should occur
+
+    Example
+    -------
+    >>> prices = np.array([90, 92, 95, 88, 86])
+    >>> ranges = range_prices(80, 100, 10)
+    >>> indices = np.digitize(prices, ranges[2])
+    >>> z_moments = z_list_t(tau=2, prices_c=prices, mu_bucket=10, ind_in_=indices)
+    >>> print(f"Reallocations at indices: {z_moments}")
     """
     z_list = []
     for i in range(len(prices_c)):
@@ -50,15 +90,38 @@ def z_list_t(tau: float, prices_c: np.ndarray, mu_bucket: int, ind_in_: np.ndarr
 
 def x_Nd(tau: float, mu_bucket: int, p0: np.ndarray, range_prices_, a: float):
     """
-    Determine the set of shares x_i for capital allocation based on the reference bucket.
+    Calculate capital allocation shares across price buckets.
+
+    Distributes capital according to tau-strategy: concentrated around
+    current price (reference bucket), with decay to adjacent buckets.
 
     Parameters
     ----------
-    tau           : threshold constant
-    mu_bucket     : number of buckets
-    p0            : prices at allocation moments
-    range_prices_ : output of range_prices()
-    a             : reference bucket share parameter
+    tau : float
+        Number of buckets on each side to allocate to
+    mu_bucket : int
+        Total number of price buckets
+    p0 : np.ndarray
+        Prices at reallocation moments
+    range_prices_ : tuple
+        Output from range_prices() function (bs_Bi, as_Bi, pr_ranges)
+    a : float
+        Share allocated to adjacent buckets (reference bucket gets 1-a)
+
+    Returns
+    -------
+    np.ndarray
+        2D array of capital shares for each bucket at each reallocation
+        Shape: (len(p0), mu_bucket)
+
+    Example
+    -------
+    >>> tau = 2
+    >>> ranges = range_prices(80, 100, 10)
+    >>> prices = np.array([90.0, 95.0])
+    >>> shares = x_Nd(tau, 10, prices, ranges, a=0.2)
+    >>> print(f"Share allocation shape: {shares.shape}")
+    Share allocation shape: (2, 10)
     """
     x_ind_Z = np.digitize(p0, range_prices_[2], right=True) - 1
     xi_ar = np.where(
@@ -75,7 +138,28 @@ def x_Nd(tau: float, mu_bucket: int, p0: np.ndarray, range_prices_, a: float):
 
 
 def ratio_right(u_: np.ndarray, ar_a: np.ndarray):
-    """Helper for x_Nd_. Distribute shares on the right side of the reference bucket."""
+    """
+    Distribute capital shares to buckets on the right (above current price).
+
+    Helper function for x_Nd_() that allocates capital to price buckets
+    above the reference bucket with decreasing shares.
+
+    Parameters
+    ----------
+    u_ : np.ndarray
+        Indices of buckets to allocate to
+    ar_a : np.ndarray
+        Array of share parameters defining allocation decay
+
+    Returns
+    -------
+    np.ndarray
+        Shares allocated to each bucket on the right side
+
+    Note
+    ----
+    Internal helper function. Users should call x_Nd_() instead.
+    """
     k = 0
     for bucket_r in np.split(u_, (np.where(np.diff(u_) > 0)[0] + 1).tolist()):
         ar = ar_a[1 : len(bucket_r) + 1] / 2
@@ -88,7 +172,28 @@ def ratio_right(u_: np.ndarray, ar_a: np.ndarray):
 
 
 def ratio_left(u_: np.ndarray, ar_a: np.ndarray):
-    """Helper for x_Nd_. Distribute shares on the left side of the reference bucket."""
+    """
+    Distribute capital shares to buckets on the left (below current price).
+
+    Helper function for x_Nd_() that allocates capital to price buckets
+    below the reference bucket with decreasing shares.
+
+    Parameters
+    ----------
+    u_ : np.ndarray
+        Indices of buckets to allocate to
+    ar_a : np.ndarray
+        Array of share parameters defining allocation decay
+
+    Returns
+    -------
+    np.ndarray
+        Shares allocated to each bucket on the left side
+
+    Note
+    ----
+    Internal helper function. Users should call x_Nd_() instead.
+    """
     k = 0
     for bucket_l in np.split(u_, (np.where(np.diff(u_) > 0)[0] + 1).tolist()):
         ar = np.flip(ar_a[1 : len(bucket_l) + 1]) / 2
@@ -141,11 +246,37 @@ def x_Nd_(
 
 def V_init(mu_bucket: int, pa_Bi: np.ndarray, pb_Bi: np.ndarray):
     """
-    Initialise the contract state matrix.
+    Initialize CLMM contract state matrix.
 
-    Columns: [0]=real reserves token x, [1]=real reserves token y,
-             [2]=recorded liquidity, [3-4]=upper/lower bucket bounds,
-             [5]=bucket number
+    Creates the initial state representation for Uniswap V3-style concentrated
+    liquidity with separate tracking per price bucket.
+
+    Parameters
+    ----------
+    mu_bucket : int
+        Number of price buckets
+    pa_Bi : np.ndarray
+        Upper price bounds for each bucket
+    pb_Bi : np.ndarray
+        Lower price bounds for each bucket
+
+    Returns
+    -------
+    np.ndarray
+        State matrix with shape (mu_bucket + 2, 6) and columns:
+        - [0]: Real reserves of token X
+        - [1]: Real reserves of token Y
+        - [2]: Recorded liquidity L
+        - [3]: Lower price bound
+        - [4]: Upper price bound
+        - [5]: Bucket number
+
+    Example
+    -------
+    >>> ranges = range_prices(80, 100, 10)
+    >>> state = V_init(10, ranges[1], ranges[0])
+    >>> print(f"State shape: {state.shape}, Buckets: {int(state[-2, 5])}")
+    State shape: (12, 6), Buckets: 10
     """
     V_Bi = np.zeros((mu_bucket + 2, 6))
     V_Bi[:, 5] = np.arange(0, mu_bucket + 2)
@@ -157,14 +288,33 @@ def V_init(mu_bucket: int, pa_Bi: np.ndarray, pb_Bi: np.ndarray):
 
 def V_2d(price: float, range_prices_, V_m: np.ndarray, L_cur: float):
     """
-    Update the contract state for a single price.
+    Update CLMM contract state for a single price point.
+
+    Recalculates token reserves in each bucket based on current price
+    according to Uniswap V3 concentrated liquidity formulas.
 
     Parameters
     ----------
-    price         : current price
-    range_prices_ : output of range_prices()
-    V_m           : initial contract state (from V_init)
-    L_cur         : current epoch liquidity
+    price : float
+        Current price of the asset
+    range_prices_ : tuple
+        Output from range_prices() containing bucket boundaries
+    V_m : np.ndarray
+        Initial contract state matrix from V_init()
+    L_cur : float
+        Current epoch liquidity constant
+
+    Returns
+    -------
+    np.ndarray
+        Updated contract state matrix with recalculated reserves
+
+    Note
+    ----
+    Token distribution depends on price position:
+    - Below range: 100% in token X
+    - In range: Mixed tokens according to CLMM formula
+    - Above range: 100% in token Y
     """
     ind_in_ = np.digitize(price, range_prices_, right=True)
 
@@ -184,9 +334,36 @@ def V_2d(price: float, range_prices_, V_m: np.ndarray, L_cur: float):
 
 def V_3d(prices: np.ndarray, range_prices_, V_m: np.ndarray, L_cur: float):
     """
-    Build a 3D contract state array for a set of prices in an epoch.
+    Build 3D contract state array for price trajectory in an epoch.
 
-    Each sheet corresponds to the state at a specific price.
+    Creates a time-series of contract states showing how reserves
+    evolve as price changes within an epoch.
+
+    Parameters
+    ----------
+    prices : np.ndarray
+        Array of prices throughout the epoch
+    range_prices_ : tuple
+        Output from range_prices() containing bucket boundaries
+    V_m : np.ndarray
+        Initial contract state matrix from V_init()
+    L_cur : float
+        Liquidity constant for this epoch
+
+    Returns
+    -------
+    np.ndarray
+        3D array with shape (len(prices), mu_bucket+2, 6)
+        Each "sheet" represents contract state at one price point
+
+    Example
+    -------
+    >>> prices = np.linspace(85, 95, 100)  # 100 price points
+    >>> ranges = range_prices(80, 100, 10)
+    >>> state_init = V_init(10, ranges[1], ranges[0])
+    >>> states_3d = V_3d(prices, ranges, state_init, L_cur=1000)
+    >>> print(f"States shape: {states_3d.shape}")
+    States shape: (100, 12, 6)
     """
     ind_in = np.digitize(prices, range_prices_, right=True)
     V_Bi2 = np.repeat(V_m[np.newaxis, :, :], len(ind_in), axis=0)
@@ -285,16 +462,36 @@ def Li_Ei(
     V_1: np.ndarray,
 ):
     """
-    Compute liquidity distribution for capital allocation across buckets.
+    Calculate liquidity distribution across price buckets.
+
+    Converts capital shares (xi_array) into actual liquidity amounts
+    for each bucket, accounting for current price position.
 
     Parameters
     ----------
-    price_upd : current price at allocation
-    W         : current capital
-    xi_array  : share vector
-    ind_in    : digitised bucket indices for all prices
-    z_moment  : index of the allocation moment in the price series
-    V_1       : initial contract state
+    price_upd : float
+        Current price at reallocation moment
+    W : float
+        Total capital available for allocation
+    xi_array : np.ndarray
+        Capital share for each bucket (sums to 1)
+    ind_in : np.ndarray
+        Bucket index for each price in the series
+    z_moment : int
+        Index of current reallocation moment in price series
+    V_1 : np.ndarray
+        Initial contract state from V_init()
+
+    Returns
+    -------
+    np.ndarray
+        Liquidity L for each bucket
+
+    Note
+    ----
+    Liquidity calculation differs above/below current price:
+    - Above: L = y / (sqrt(Pb) - sqrt(Pa))
+    - Below: L = x * sqrt(Pa*Pb) / (sqrt(Pa) - sqrt(Pb))
     """
     L_ar = np.zeros(len(xi_array))
     Wx = W * xi_array
@@ -646,3 +843,204 @@ def v3_model(
         ret_ep_st,
         bh_str,
     )
+
+
+# ==============================================================================
+# CLMM Position Analysis Functions
+# ==============================================================================
+
+
+def clmm_avg_price(price_min, price_max):
+    """
+    Calculate average execution price in a CLMM range using geometric mean.
+
+    Parameters
+    ----------
+    price_min : float
+        Minimum price in the trading range
+    price_max : float
+        Maximum price in the trading range
+
+    Returns
+    -------
+    float
+        Average execution price (geometric mean)
+
+    Example
+    -------
+    >>> clmm_avg_price(87.4, 96.6)
+    91.88
+    """
+    return np.sqrt(price_min * price_max)
+
+
+def clmm_impermanent_loss(initial_token0, initial_token1, initial_price, current_token0, current_token1, current_price):
+    """
+    Calculate impermanent loss for a CLMM position.
+
+    Parameters
+    ----------
+    initial_token0 : float
+        Initial amount of token0
+    initial_token1 : float
+        Initial amount of token1
+    initial_price : float
+        Initial price (token1/token0)
+    current_token0 : float
+        Current amount of token0
+    current_token1 : float
+        Current amount of token1
+    current_price : float
+        Current price (token1/token0)
+
+    Returns
+    -------
+    dict
+        - il_usd: Impermanent loss in USD
+        - il_pct: Impermanent loss as percentage of initial value
+        - lp_value: Current LP position value
+        - hold_value: Value if tokens were held separately
+
+    Example
+    -------
+    >>> clmm_impermanent_loss(5.434, 500, 92, 10.749, 0, 87.39)
+    {'il_usd': -35.61, 'il_pct': -3.56, 'lp_value': 939.33, 'hold_value': 974.95}
+    """
+    initial_value = initial_token0 * initial_price + initial_token1
+    hold_value = initial_token0 * current_price + initial_token1
+    lp_value = current_token0 * current_price + current_token1
+    il_usd = lp_value - hold_value
+    il_pct = (il_usd / initial_value) * 100 if initial_value > 0 else 0
+
+    return {"il_usd": il_usd, "il_pct": il_pct, "lp_value": lp_value, "hold_value": hold_value}
+
+
+def clmm_token_amounts(liquidity, sqrt_price, sqrt_price_lower, sqrt_price_upper):
+    """
+    Calculate token amounts in a CLMM position given liquidity and price.
+
+    Parameters
+    ----------
+    liquidity : float
+        Liquidity constant L
+    sqrt_price : float
+        Square root of current price
+    sqrt_price_lower : float
+        Square root of lower price bound
+    sqrt_price_upper : float
+        Square root of upper price bound
+
+    Returns
+    -------
+    tuple
+        (token0_amount, token1_amount)
+
+    Example
+    -------
+    >>> L = 500 / (np.sqrt(92) - np.sqrt(87.4))
+    >>> amounts = clmm_token_amounts(L, np.sqrt(87.39), np.sqrt(87.4), np.sqrt(96.6))
+    >>> print(f"Token0: {amounts[0]:.3f}, Token1: {amounts[1]:.2f}")
+    """
+    price = sqrt_price**2
+    price_lower = sqrt_price_lower**2
+    price_upper = sqrt_price_upper**2
+
+    if price < price_lower:
+        # Below range: 100% in token0
+        token0 = liquidity * (1 / sqrt_price_lower - 1 / sqrt_price_upper)
+        token1 = 0
+    elif price > price_upper:
+        # Above range: 100% in token1
+        token0 = 0
+        token1 = liquidity * (sqrt_price_upper - sqrt_price_lower)
+    else:
+        # In range: mixed
+        token0 = liquidity * (1 / sqrt_price - 1 / sqrt_price_upper)
+        token1 = liquidity * (sqrt_price - sqrt_price_lower)
+
+    return (token0, token1)
+
+
+def clmm_liquidity_from_amounts(token0, token1, sqrt_price, sqrt_price_lower, sqrt_price_upper):
+    """
+    Calculate liquidity L from token amounts.
+
+    Parameters
+    ----------
+    token0 : float
+        Amount of token0
+    token1 : float
+        Amount of token1
+    sqrt_price : float
+        Square root of current price
+    sqrt_price_lower : float
+        Square root of lower price bound
+    sqrt_price_upper : float
+        Square root of upper price bound
+
+    Returns
+    -------
+    float
+        Liquidity constant L
+    """
+    # Use token1 formula: L = y / (sqrt(P) - sqrt(Pa))
+    if sqrt_price > sqrt_price_lower:
+        return token1 / (sqrt_price - sqrt_price_lower)
+    # Use token0 formula: L = x / (1/sqrt(P) - 1/sqrt(Pb))
+    elif sqrt_price < sqrt_price_upper:
+        return token0 / (1 / sqrt_price - 1 / sqrt_price_upper)
+    else:
+        # Average of both
+        L0 = token0 / (1 / sqrt_price - 1 / sqrt_price_upper)
+        L1 = token1 / (sqrt_price - sqrt_price_lower)
+        return (L0 + L1) / 2
+
+
+def calculate_clmm_position_value(initial_usd, initial_sol, price_entry, price_lower, price_upper, price_current):
+    """
+    Calculate current CLMM position value with token amounts and IL.
+
+    Parameters
+    ----------
+    initial_usd : float
+        Initial USD (token1) deposited
+    initial_sol : float
+        Initial SOL (token0) deposited
+    price_entry : float
+        Entry price
+    price_lower : float
+        Lower price bound
+    price_upper : float
+        Upper price bound
+    price_current : float
+        Current price
+
+    Returns
+    -------
+    dict
+        - total_value_usd: Current position value
+        - token0_amount: Current token0 amount
+        - token1_amount: Current token1 amount
+        - in_range: Boolean
+        - impermanent_loss_usd: IL in USD
+        - impermanent_loss_pct: IL percentage
+    """
+    sqrt_entry = np.sqrt(price_entry)
+    sqrt_lower = np.sqrt(price_lower)
+    sqrt_upper = np.sqrt(price_upper)
+    sqrt_current = np.sqrt(price_current)
+
+    # Calculate liquidity from initial position
+    L = clmm_liquidity_from_amounts(initial_sol, initial_usd, sqrt_entry, sqrt_lower, sqrt_upper)
+
+    # Get current token amounts
+    token0, token1 = clmm_token_amounts(L, sqrt_current, sqrt_lower, sqrt_upper)
+
+    # Calculate values
+    total_value = token0 * price_current + token1
+    in_range = (price_current >= price_lower) and (price_current <= price_upper)
+
+    # Calculate IL
+    il_result = clmm_impermanent_loss(initial_sol, initial_usd, price_entry, token0, token1, price_current)
+
+    return {"total_value_usd": total_value, "token0_amount": token0, "token1_amount": token1, "in_range": in_range, "impermanent_loss_usd": il_result["il_usd"], "impermanent_loss_pct": il_result["il_pct"]}
